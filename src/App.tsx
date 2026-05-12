@@ -610,8 +610,9 @@ function SurveyForm({
   surveyConfig: Record<string, ModuleConfig[]>;
   isSaving: boolean;
 }) {
-  const [answers, setAnswers] = useState<Record<string, string | number>>({});
-  const [currentDate, setCurrentDate] = useState(new Date().toISOString().split('T')[0]);
+const [answers, setAnswers] = useState<Record<string, string | number>>({});
+const [currentDate, setCurrentDate] = useState(new Date().toISOString().split('T')[0]);
+const [showErrors, setShowErrors] = useState(false);
 
   const modules = useMemo(() => {
     const allModules: (ModuleConfig & { serviceName: string })[] = [];
@@ -625,15 +626,41 @@ function SurveyForm({
     return allModules;
   }, [client, surveyConfig]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const formattedAnswers = Object.entries(answers).map(([id, val]) => ({
-      questionId: id,
-      value: val
-    }));
-    formattedAnswers.push({ questionId: 'survey-date', value: currentDate });
-    onSubmit(formattedAnswers);
-  };
+const handleSubmit = (e: React.FormEvent) => {
+  e.preventDefault();
+
+  const unansweredQuestions = modules.flatMap(module =>
+    module.questions.filter(q => {
+      const value = answers[q.id];
+
+      if (q.type === 'rating') {
+        return value === undefined || value === null || value === '';
+      }
+
+      if (q.type === 'text') {
+        return typeof value !== 'string' || value.trim() === '';
+      }
+
+      return value === undefined || value === null || value === '';
+    })
+  );
+
+if (unansweredQuestions.length > 0) {
+  setShowErrors(true);
+  alert('Por favor responde todas las preguntas antes de enviar la encuesta.');
+  return;
+}
+
+setShowErrors(false);
+
+  const formattedAnswers = Object.entries(answers).map(([id, val]) => ({
+    questionId: id,
+    value: val
+  }));
+
+  formattedAnswers.push({ questionId: 'survey-date', value: currentDate });
+  onSubmit(formattedAnswers);
+};
 
   return (
     <form onSubmit={handleSubmit} className="space-y-12 pb-20">
@@ -672,7 +699,9 @@ function SurveyForm({
           <div className="space-y-4">
             {module.questions.map(q => (
               <div key={q.id} className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 space-y-4">
-                <p className="font-medium text-lg leading-tight">{q.text}</p>
+<p className="font-medium text-lg leading-tight">
+  {q.text} <span className="text-red-500">*</span>
+</p>
                 
                 {q.type === 'rating' && (
                   <div className="flex flex-wrap gap-2">
@@ -698,15 +727,16 @@ function SurveyForm({
                   </div>
                 )}
 
-                {q.type === 'text' && (
-                  <textarea 
-                    className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-[#fa5800] focus:border-transparent transition-all min-h-[100px]"
-                    placeholder="Escribe tu respuesta aquí..."
-                    value={(answers[q.id] as string) || ''}
-                    onChange={e => setAnswers({ ...answers, [q.id]: e.target.value })}
-                    disabled={isSaving}
-                  />
-                )}
+{q.type === 'text' && (
+  <textarea 
+    className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-[#fa5800] focus:border-transparent transition-all min-h-[100px]"
+    placeholder="Escribe tu respuesta aquí..."
+    value={(answers[q.id] as string) || ''}
+    onChange={e => setAnswers({ ...answers, [q.id]: e.target.value })}
+    disabled={isSaving}
+    required
+  />
+)}
               </div>
             ))}
           </div>

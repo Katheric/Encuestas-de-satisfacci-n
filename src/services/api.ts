@@ -1,4 +1,5 @@
 import type { ClientConfig, ModuleConfig, SurveyResponse } from '../types';
+import { normalizeClient, normalizeSurveyConfig } from '../surveyConfig';
 
 const APPS_SCRIPT_URL = import.meta.env.VITE_APPS_SCRIPT_URL as string;
 
@@ -66,11 +67,16 @@ async function postJson<T>(action: string, payload?: unknown) {
 }
 
 export async function getInitialData(): Promise<InitialData> {
-  return getJson<InitialData>({ action: 'getInitialData' });
+  const data = await getJson<InitialData>({ action: 'getInitialData' });
+  return {
+    ...data,
+    clients: (data.clients || []).map(normalizeClient),
+    surveyConfig: data.surveyConfig ? normalizeSurveyConfig(data.surveyConfig) : data.surveyConfig,
+  };
 }
 
 export async function getClients(): Promise<ClientConfig[]> {
-  return getJson<ClientConfig[]>({ action: 'getClients' });
+  return (await getJson<ClientConfig[]>({ action: 'getClients' })).map(normalizeClient);
 }
 
 export async function getResponses(): Promise<SurveyResponse[]> {
@@ -78,22 +84,23 @@ export async function getResponses(): Promise<SurveyResponse[]> {
 }
 
 export async function getSurveyConfig(): Promise<Record<string, ModuleConfig[]>> {
-  return getJson<Record<string, ModuleConfig[]>>({ action: 'getConfig' });
+  return normalizeSurveyConfig(await getJson<Record<string, ModuleConfig[]>>({ action: 'getConfig' }));
 }
 
 export async function getClientBySlug(slug: string): Promise<ClientConfig | null> {
-  return getJson<ClientConfig | null>({
+  const client = await getJson<ClientConfig | null>({
     action: 'getClientBySlug',
     slug,
   });
+  return client ? normalizeClient(client) : null;
 }
 
 export async function createClient(payload: Partial<ClientConfig> & { logoFileId?: string }) {
-  return postJson<ClientConfig>('createClient', payload);
+  return normalizeClient(await postJson<ClientConfig>('createClient', normalizeClient(payload)));
 }
 
 export async function updateClient(payload: Partial<ClientConfig> & { id: string; logoFileId?: string }) {
-  return postJson<ClientConfig>('updateClient', payload);
+  return normalizeClient(await postJson<ClientConfig>('updateClient', normalizeClient(payload)));
 }
 
 export async function deleteClient(clientId: string) {
@@ -108,7 +115,12 @@ export async function saveSurveyResponse(payload: {
 }
 
 export async function saveSurveyConfig(config: Record<string, ModuleConfig[]>) {
-  return postJson<Record<string, ModuleConfig[]>>('saveConfig', { config });
+  const cleanConfig = normalizeSurveyConfig(config);
+  const savedConfig = await postJson<Record<string, ModuleConfig[]>>('saveConfig', { config: cleanConfig });
+  if (!savedConfig || typeof savedConfig !== 'object' || Array.isArray(savedConfig)) {
+    throw new Error('El servidor no devolvió una configuración válida.');
+  }
+  return normalizeSurveyConfig(savedConfig);
 }
 
 export async function uploadLogo(payload: {

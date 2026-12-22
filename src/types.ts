@@ -3,7 +3,7 @@ export type ServiceType = string;
 export interface Question {
   id: string;
   text: string;
-  type: 'rating' | 'text' | 'date';
+  type: 'rating' | 'rating10' | 'text' | 'date';
   options?: string[];
 }
 

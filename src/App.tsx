@@ -43,8 +43,9 @@ import {
   LabelList,
   Legend
 } from 'recharts';
-import { ClientConfig, ServiceType, SurveyResponse, ModuleConfig, ProjectInfo } from './types';
+import { ClientConfig, ServiceType, SurveyResponse, ModuleConfig, ProjectInfo, Question } from './types';
 import { COLORS, DEFAULT_MODULES } from './constants';
+import { baseQuestionId, getServiceModules, normalizeSurveyConfig, ratingMax, scoreOutOfTen, withQuestionType } from './surveyConfig';
 import {
   getInitialData,
   getClientBySlug,
@@ -158,8 +159,8 @@ const formatDate = (dateString?: string) => {
 };
 
 const getScoreColor = (score: number) => {
-  if (score >= 4.5) return '#10b981'; // Green (Promoter)
-  if (score >= 3.5) return '#f59e0b'; // Yellow (Passive)
+  if (score >= 9) return '#10b981'; // Green (Promoter)
+  if (score >= 7) return '#f59e0b'; // Yellow (Passive)
   return '#ef4444'; // Red (Detractor)
 };
 
@@ -260,24 +261,27 @@ function ResultsDashboard({ responses, clients, surveyConfig }: { responses: Sur
       let respTotal = 0;
       let respCount = 0;
 
-      resp.answers.forEach(ans => {
+      const uniqueAnswers = new Map(resp.answers.map(ans => [ans.questionId, ans]));
+      uniqueAnswers.forEach(ans => {
         if (typeof ans.value === 'number') {
-          totalRating += ans.value;
+          const score = scoreOutOfTen(ans.questionId, ans.value);
+          if (score === null) return;
+          totalRating += score;
           ratingCount++;
-          respTotal += ans.value;
+          respTotal += score;
           respCount++;
 
           const service = client.services.find(s => 
-            (surveyConfig[s] || []).some(m => m.questions.some(q => q.id === ans.questionId))
+            (surveyConfig[s] || []).some(m => m.questions.some(q => baseQuestionId(q.id) === baseQuestionId(ans.questionId)))
           ) || 'Otros';
 
           if (!serviceScores[service]) serviceScores[service] = { total: 0, count: 0, clientIds: new Set() };
-          serviceScores[service].total += ans.value;
+          serviceScores[service].total += score;
           serviceScores[service].count++;
           serviceScores[service].clientIds.add(client.id);
         } else if (typeof ans.value === 'string' && ans.questionId !== 'survey-date' && ans.value.trim() !== '') {
           const service = client.services.find(s => 
-            (surveyConfig[s] || []).some(m => m.questions.some(q => q.id === ans.questionId))
+            (surveyConfig[s] || []).some(m => m.questions.some(q => baseQuestionId(q.id) === baseQuestionId(ans.questionId)))
           ) || 'Otros';
 
           comments.push({
@@ -318,7 +322,7 @@ function ResultsDashboard({ responses, clients, surveyConfig }: { responses: Sur
     })).sort((a, b) => b.value - a.value);
 
     return {
-      avg: Number((totalRating / ratingCount).toFixed(2)),
+      avg: ratingCount ? Number((totalRating / ratingCount).toFixed(2)) : 0,
       count: filteredResponses.length,
       byService,
       clientSatisfaction,
@@ -422,21 +426,22 @@ function ResultsDashboard({ responses, clients, surveyConfig }: { responses: Sur
       {/* Charts */}
       <div className="grid grid-cols-1 gap-6">
         <Card className="flex flex-col items-center justify-center text-center py-12">
-          <h4 className="text-xs font-bold uppercase tracking-widest text-gray-400 mb-8">Nota Global Promedio</h4>
+          <h4 className="text-xs font-bold uppercase tracking-widest text-gray-400 mb-8">Nota Global Promedio (escala de 10)</h4>
           <div 
             className="w-48 h-48 rounded-full border-[14px] flex flex-col items-center justify-center transition-colors duration-500"
             style={{ borderColor: getScoreColor(stats.avg), color: getScoreColor(stats.avg) }}
           >
             <span className="text-6xl font-bold">{stats.avg || 0}</span>
-            <span className="text-sm font-bold opacity-60">/ 5.0</span>
+            <span className="text-sm font-bold opacity-60">/ 10.0</span>
             <div className="mt-2 text-[10px] font-bold uppercase tracking-widest opacity-40">
               {stats.count} Evaluaciones
             </div>
           </div>
+          <p className="text-xs text-gray-500 mt-3">Las notas de 1–5 se expresan sobre 10.</p>
         </Card>
 
         <Card className="h-[350px] sm:h-[500px]">
-          <h4 className="text-xs font-bold uppercase tracking-widest text-gray-400 mb-10">Nota Promedio por Producto</h4>
+          <h4 className="text-xs font-bold uppercase tracking-widest text-gray-400 mb-10">Nota Promedio por Producto (escala de 10)</h4>
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={stats.byService} margin={{ top: 20, right: 10, left: -20, bottom: 60 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} />
@@ -448,7 +453,7 @@ function ResultsDashboard({ responses, clients, surveyConfig }: { responses: Sur
                 interval={0}
                 height={80}
               />
-              <YAxis domain={[0, 5]} fontSize={10} />
+              <YAxis domain={[0, 10]} fontSize={10} />
               <Tooltip 
                 cursor={{ fill: 'rgba(0,0,0,0.02)' }}
                 content={({ active, payload }) => {
@@ -532,7 +537,7 @@ function ResultsDashboard({ responses, clients, surveyConfig }: { responses: Sur
               <tr className="bg-gray-50 text-[10px] font-bold uppercase tracking-widest text-gray-400">
                 <th className="px-6 py-3">Posición</th>
                 <th className="px-6 py-3">Cliente</th>
-                <th className="px-6 py-3">Nota Promedio</th>
+                <th className="px-6 py-3">Nota Promedio (sobre 10)</th>
                 <th className="px-6 py-3">Estado</th>
               </tr>
             </thead>
@@ -615,15 +620,8 @@ const [currentDate, setCurrentDate] = useState(new Date().toISOString().split('T
 const [showErrors, setShowErrors] = useState(false);
 
   const modules = useMemo(() => {
-    const allModules: (ModuleConfig & { serviceName: string })[] = [];
-    client.services.forEach(service => {
-      (surveyConfig[service] || []).forEach(mod => {
-        if (client.activeModules.includes(mod.id)) {
-          allModules.push({ ...mod, serviceName: service });
-        }
-      });
-    });
-    return allModules;
+    const activeIds = new Set(client.activeModules);
+    return getServiceModules(client.services, surveyConfig).filter(mod => activeIds.has(mod.id));
   }, [client, surveyConfig]);
 
 const handleSubmit = (e: React.FormEvent) => {
@@ -633,8 +631,9 @@ const handleSubmit = (e: React.FormEvent) => {
     module.questions.filter(q => {
       const value = answers[q.id];
 
-      if (q.type === 'rating') {
-        return value === undefined || value === null || value === '';
+      const max = ratingMax(q);
+      if (max !== null) {
+        return typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max;
       }
 
       if (q.type === 'text') {
@@ -653,9 +652,14 @@ if (unansweredQuestions.length > 0) {
 
 setShowErrors(false);
 
-  const formattedAnswers = Object.entries(answers).map(([id, val]) => ({
+  if (!modules.some(module => module.questions.length > 0)) {
+    alert('No hay preguntas configuradas para esta encuesta.');
+    return;
+  }
+
+  const formattedAnswers = [...new Set(modules.flatMap(module => module.questions.map(q => q.id)))].map(id => ({
     questionId: id,
-    value: val
+    value: answers[id]
   }));
 
   formattedAnswers.push({ questionId: 'survey-date', value: currentDate });
@@ -703,15 +707,18 @@ setShowErrors(false);
   {q.text} <span className="text-red-500">*</span>
 </p>
                 
-                {q.type === 'rating' && (
-                  <div className="flex flex-wrap gap-2">
-                    {[1, 2, 3, 4, 5].map(num => (
+                {ratingMax(q) !== null && (
+                  <div className="space-y-2">
+                    <div className={`grid gap-2 ${ratingMax(q) === 10 ? 'grid-cols-5 sm:grid-cols-10' : 'grid-cols-5 max-w-xs'}`}>
+                    {Array.from({ length: ratingMax(q)! }, (_, i) => i + 1).map(num => (
                       <button
                         key={num}
                         type="button"
                         disabled={isSaving}
-                        onClick={() => setAnswers({ ...answers, [q.id]: num })}
-                        className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl border-2 transition-all flex items-center justify-center font-bold text-base sm:text-lg
+                        onClick={() => setAnswers(prev => ({ ...prev, [q.id]: num }))}
+                        aria-pressed={answers[q.id] === num}
+                        aria-label={`Nota ${num} de ${ratingMax(q)}`}
+                        className={`w-full h-10 sm:h-12 rounded-xl border-2 transition-all flex items-center justify-center font-bold text-base sm:text-lg
                           ${answers[q.id] === num 
                             ? 'bg-[#fa5800] border-[#fa5800] text-white scale-110 shadow-lg' 
                             : 'bg-white border-gray-100 text-gray-400 hover:border-orange-200 hover:text-orange-400'}
@@ -720,9 +727,10 @@ setShowErrors(false);
                         {num}
                       </button>
                     ))}
+                    </div>
                     <div className="w-full flex justify-between px-1 mt-1 text-[10px] text-gray-400 uppercase font-bold tracking-widest">
-                      <span>Muy Insatisfecho</span>
-                      <span>Excelente</span>
+                      <span>1 · Muy insatisfecho</span>
+                      <span>{ratingMax(q)} · Excelente</span>
                     </div>
                   </div>
                 )}
@@ -770,9 +778,10 @@ setShowErrors(false);
 
 // --- Config Editor Component ---
 
-function ConfigEditor({ config, onSave }: { config: Record<string, ModuleConfig[]>, onSave: (newConfig: Record<string, ModuleConfig[]>) => void }) {
+function ConfigEditor({ config, onSave, isSaving }: { config: Record<string, ModuleConfig[]>, onSave: (newConfig: Record<string, ModuleConfig[]>) => Promise<void>, isSaving: boolean }) {
   const [localConfig, setLocalConfig] = useState(config);
   const [newServiceName, setNewServiceName] = useState('');
+  useEffect(() => { setLocalConfig(config); }, [config]);
 
   const handleAddService = () => {
     if (newServiceName && !localConfig[newServiceName]) {
@@ -789,9 +798,9 @@ function ConfigEditor({ config, onSave }: { config: Record<string, ModuleConfig[
 
   const handleAddModule = (service: string) => {
     const newModule: ModuleConfig = {
-      id: `mod-${Date.now()}`,
+      id: `mod-${crypto.randomUUID()}`,
       name: 'Nuevo Módulo',
-      questions: [{ id: `q-${Date.now()}`, text: 'Nueva Pregunta', type: 'rating' }]
+      questions: [{ id: `q-${crypto.randomUUID()}`, text: 'Nueva Pregunta', type: 'rating' }]
     };
     setLocalConfig({
       ...localConfig,
@@ -807,19 +816,19 @@ function ConfigEditor({ config, onSave }: { config: Record<string, ModuleConfig[
   };
 
   const handleAddQuestion = (service: string, modId: string) => {
-    const newQuestion = { id: `q-${Date.now()}`, text: 'Nueva Pregunta', type: 'rating' as const };
+    const newQuestion = { id: `q-${crypto.randomUUID()}`, text: 'Nueva Pregunta', type: 'rating' as const };
     setLocalConfig({
       ...localConfig,
       [service]: localConfig[service].map(m => m.id === modId ? { ...m, questions: [...m.questions, newQuestion] } : m)
     });
   };
 
-  const handleUpdateQuestion = (service: string, modId: string, qId: string, updates: any) => {
+  const handleUpdateQuestion = (service: string, modId: string, qId: string, updates: Partial<Question>) => {
     setLocalConfig({
       ...localConfig,
       [service]: localConfig[service].map(m => m.id === modId ? {
         ...m,
-        questions: m.questions.map(q => q.id === qId ? { ...q, ...updates } : q)
+        questions: m.questions.map(q => q.id === qId ? (updates.type ? withQuestionType({ ...q, ...updates }, updates.type) : { ...q, ...updates }) : q)
       } : m)
     });
   };
@@ -845,8 +854,8 @@ function ConfigEditor({ config, onSave }: { config: Record<string, ModuleConfig[
     <div className="space-y-8">
       <div className="flex justify-between items-center">
         <h3 className="text-xl font-bold text-[#101c30]">Configuración de Servicios y Preguntas</h3>
-        <Button onClick={() => onSave(localConfig)} variant="secondary" className="gap-2">
-          <Save size={18} /> Guardar Cambios
+        <Button onClick={() => onSave(normalizeSurveyConfig(localConfig))} disabled={isSaving} variant="secondary" className="gap-2">
+          <Save size={18} /> {isSaving ? 'Guardando...' : 'Guardar Cambios'}
         </Button>
       </div>
 
@@ -902,13 +911,20 @@ function ConfigEditor({ config, onSave }: { config: Record<string, ModuleConfig[
                             onChange={e => handleUpdateQuestion(service, mod.id, q.id, { text: e.target.value })}
                             className="text-sm"
                           />
-                          <div className="flex gap-4">
+                          <div className="flex flex-wrap gap-4">
                             <label className="flex items-center gap-2 text-xs">
                               <input 
                                 type="radio" 
                                 checked={q.type === 'rating'} 
                                 onChange={() => handleUpdateQuestion(service, mod.id, q.id, { type: 'rating' })}
                               /> Nota (1-5)
+                            </label>
+                            <label className="flex items-center gap-2 text-xs">
+                              <input
+                                type="radio"
+                                checked={q.type === 'rating10'}
+                                onChange={() => handleUpdateQuestion(service, mod.id, q.id, { type: 'rating10' })}
+                              /> Nota (1-10)
                             </label>
                             <label className="flex items-center gap-2 text-xs">
                               <input 
@@ -1458,7 +1474,7 @@ setNewClient({
             if (e.target.checked) {
               setNewClient(prev => ({
                 ...prev,
-                services: [...services, service],
+                services: [...new Set([...services, service])],
                 projects:
                   service === 'Proyectos' && (!prev.projects || prev.projects.length === 0)
                     ? [{ area: '', projectName: '' }]
@@ -1608,7 +1624,7 @@ setNewClient({
                               {(newClient.services || []).length === 0 ? (
                                 <p className="text-xs text-gray-400 p-4 text-center italic">Selecciona servicios primero</p>
                               ) : (
-                                (newClient.services || []).flatMap(service => surveyConfig[service] || []).map(mod => (
+                                getServiceModules(newClient.services || [], surveyConfig).map(mod => (
                                   <label key={mod.id} className="flex items-center gap-2 p-2 rounded-lg border border-gray-50 hover:bg-orange-50 cursor-pointer transition-colors">
                                     <input 
                                       type="checkbox" 
@@ -1616,7 +1632,7 @@ setNewClient({
                                       onChange={e => {
                                         const modules = newClient.activeModules || [];
                                         if (e.target.checked) {
-                                          setNewClient({...newClient, activeModules: [...modules, mod.id]});
+                                          setNewClient(prev => ({...prev, activeModules: [...new Set([...(prev.activeModules || []), mod.id])]}));
                                         } else {
                                           setNewClient({...newClient, activeModules: modules.filter(id => id !== mod.id)});
                                         }
@@ -1625,7 +1641,7 @@ setNewClient({
                                     />
                                     <div>
                                       <p className="text-xs font-bold text-gray-400 uppercase">
-                                        {Object.keys(surveyConfig).find(k => (surveyConfig[k] || []).some(m => m.id === mod.id))}
+                                        {mod.serviceName}
                                       </p>
                                       <p className="text-sm">{mod.name}</p>
                                     </div>
@@ -1753,6 +1769,7 @@ setNewClient({
               ) : (
 <ConfigEditor
   config={surveyConfig}
+  isSaving={isSaving}
   onSave={async (newConfig) => {
     try {
       setIsSaving(true);
